@@ -1,0 +1,16 @@
+# Tout ce qui ne sert pas à construire l'image reste hors du contexte de build.
+.git
+.github
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+tests
+docs
+*.db
+**/*.db
+*.md
+rapport-tests.xml
+Dockerfile
+.dockerignore
