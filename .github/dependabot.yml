@@ -1,4 +1,7 @@
 # Dependabot propose chaque semaine une PR par dépendance à mettre à jour.
+# cooldown : une nouvelle version n'est proposée qu'après 7 jours, le temps qu'une version
+# piégée soit repérée et retirée (cf. compromission des tags de trivy-action en mars 2026).
+# Les mises à jour de SÉCURITÉ ne sont pas concernées : elles arrivent tout de suite.
 version: 2
 updates:
   # Bibliothèques Python (requirements.txt, requirements-dev.txt)
@@ -7,6 +10,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
 
   # Actions GitHub des workflows (met aussi à jour les SHA épinglés et leur commentaire de version)
   - package-ecosystem: github-actions
@@ -14,6 +19,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
 
   # Image de base du Dockerfile
   - package-ecosystem: docker
@@ -21,3 +28,5 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    cooldown:
+      default-days: 7
