@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
 
 # ---------- Étape 1 : installation des dépendances ----------
-FROM python:3.12-slim AS build
+FROM python:3.15-slim AS build
 WORKDIR /src
 # requirements.txt d'abord : tant qu'il ne change pas, cette couche reste en cache.
 COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ---------- Étape 2 : image finale ----------
-FROM python:3.12-slim
+FROM python:3.15-slim
 # Utilisateur sans privilèges (UID/GID 10001).
 RUN groupadd --gid 10001 vincitasks \
  && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin vincitasks
