@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
 
 # ---------- Étape 1 : installation des dépendances ----------
-FROM python:3.12-slim AS build
+FROM python:3.13-slim AS build
 WORKDIR /src
 # requirements.txt d'abord : tant qu'il ne change pas, cette couche reste en cache.
 COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 # ---------- Étape 2 : image finale ----------
-FROM python:3.12-slim
+FROM python:3.13-slim
 # Correctifs de sécurité Debian publiés après la construction de l'image de base
 # (Trivy trouvait 11 CVE HIGH corrigées dans libc, openssl, libzstd, passwd : règle R3).
 RUN apt-get update \
