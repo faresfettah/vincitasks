@@ -21,13 +21,15 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       image: ${{ steps.ref.outputs.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # aucun job ne pousse dans le dépôt
 
       # Buildx est nécessaire pour le cache de build (type=gha).
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Connexion à GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -35,7 +37,7 @@ jobs:
 
       - name: Calcul des tags
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -44,7 +46,7 @@ jobs:
 
       - name: Build et push
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: true
@@ -70,10 +72,12 @@ jobs:
       contents: read   # récupérer les scripts de déploiement
       packages: read   # tirer l'image depuis GHCR
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # aucun job ne pousse dans le dépôt
 
       - name: Connexion à GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -99,10 +103,12 @@ jobs:
       contents: read
       packages: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # aucun job ne pousse dans le dépôt
 
       - name: Connexion à GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -112,6 +118,8 @@ jobs:
         run: bash scripts/deploy.sh production "$IMAGE"
         env:
           IMAGE: ${{ needs.image.outputs.image }}
+          # Secret d'environnement « production » : limité à cette étape, masqué dans les journaux.
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
 
       - name: Test de fumée
         run: bash scripts/smoke-test.sh "$VERSION"
