@@ -13,6 +13,7 @@ on:
 # Moindre privilège : aucun droit par défaut, chaque job déclare ce dont il a besoin.
 permissions: {}
 
+# Les jobs n'ont pas de « needs » : ils tournent en parallèle.
 jobs:
   secrets:
     name: Secrets (gitleaks)
@@ -30,3 +31,131 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_VERSION: 8.30.1       # même version qu'en local et en pre-commit
           GITLEAKS_ENABLE_COMMENTS: false # pas de commentaire de PR : pas besoin du droit d'écriture
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read           # lire le code
+      security-events: write   # publier le SARIF dans Security › Code scanning
+    container:
+      # Image épinglée par digest (semgrep 1.189.0) : même principe que les actions.
+      image: semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Non bloquant : sans --error, semgrep rend 0 même s'il trouve des problèmes.
+      - name: Analyse Semgrep
+        run: >-
+          semgrep scan
+          --config p/python --config p/owasp-top-ten --config .semgrep/
+          --metrics=off --sarif --output semgrep.sarif
+      - name: Publication dans Code scanning
+        if: success() || failure()
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  bandit:
+    name: SAST Python (Bandit)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install bandit==1.9.4
+      # Bloquant : toute alerte de sévérité moyenne ou plus fait échouer le job (règle R4).
+      - run: bandit -r app wsgi.py --severity-level medium
+
+  sca:
+    name: SCA (pip-audit et Trivy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install pip-audit==2.10.1
+      - name: pip-audit (dépendances Python)
+        run: pip-audit -r requirements.txt
+      # Lancé même si pip-audit a échoué, pour avoir les deux résultats dans le même run.
+      - name: Trivy (système de fichiers)
+        if: success() || failure()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.1
+          scan-type: fs
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  image:
+    name: Image (Trivy et SBOM)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      IMAGE: vincitasks:scan-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Construction de l'image
+        run: docker build --pull -t "$IMAGE" .
+      - name: Trivy (image)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.1
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # Le SBOM est produit même si le scan échoue : l'inventaire reste utile (règle R6).
+      - name: SBOM CycloneDX
+        if: success() || failure()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.1
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}
+          format: cyclonedx
+          output: sbom-vincitasks.cdx.json
+          exit-code: "0"
+      - name: Archivage du SBOM (90 jours)
+        if: success() || failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-cyclonedx
+          path: sbom-vincitasks.cdx.json
+          retention-days: 90
+
+  codeql:
+    name: SAST (CodeQL)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # publier les résultats dans Code scanning
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+        with:
+          languages: python
+          queries: security-extended
+      - uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+        with:
+          category: codeql

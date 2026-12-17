@@ -1,0 +1,16 @@
+# Règles Semgrep propres au projet (bonus du Jour 3).
+# Aucune règle publique de p/python ne signale debug=True dans notre wsgi.py : on l'écrit nous-mêmes.
+rules:
+  - id: vincitasks-debug-interdit
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Mode debug interdit : le débogueur Werkzeug permet d'exécuter du code à distance
+      et affiche les traces d'erreur. Retirer debug=True (PSSI, règle R4).
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: $APP.debug = True
+      - pattern: $APP.config["DEBUG"] = True
+    metadata:
+      cwe: "CWE-489: Active Debug Code"
+      owasp: "A05:2021 - Security Misconfiguration"
