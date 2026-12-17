@@ -1,0 +1,23 @@
+# Dependabot propose chaque semaine une PR par dépendance à mettre à jour.
+version: 2
+updates:
+  # Bibliothèques Python (requirements.txt, requirements-dev.txt)
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+
+  # Actions GitHub des workflows (met aussi à jour les SHA épinglés et leur commentaire de version)
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+
+  # Image de base du Dockerfile
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
