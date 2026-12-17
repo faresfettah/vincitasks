@@ -1,0 +1,8 @@
+# Contrôles lancés sur le poste du développeur avant chaque commit.
+# Installation (une fois par clone) : pip install pre-commit && pre-commit install
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
+    hooks:
+      # Analyse uniquement les fichiers indexés : le commit est refusé si un secret est trouvé.
+      - id: gitleaks

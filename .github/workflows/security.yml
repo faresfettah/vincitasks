@@ -1,0 +1,32 @@
+name: Sécurité
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # Chaque lundi à 6 h UTC : détecte les nouvelles CVE même sans changement de code.
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+# Moindre privilège : aucun droit par défaut, chaque job déclare ce dont il a besoin.
+permissions: {}
+
+jobs:
+  secrets:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read        # lire le code et l'historique
+      pull-requests: read   # lister les commits de la PR à analyser
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0               # tout l'historique Git, pas seulement le dernier commit
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: 8.30.1       # même version qu'en local et en pre-commit
+          GITLEAKS_ENABLE_COMMENTS: false # pas de commentaire de PR : pas besoin du droit d'écriture
