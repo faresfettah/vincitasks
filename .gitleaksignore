@@ -1,0 +1,7 @@
+# Empreintes des secrets RÉVOQUÉS que gitleaks doit ignorer (format : commit:fichier:règle:ligne).
+# Ces valeurs restent visibles dans l'historique Git, mais elles ne donnent plus accès à rien.
+# Toute nouvelle entrée doit indiquer le secret, la date de révocation et qui l'a révoqué (règle R1 : sous 24 h).
+
+# STORAGE_SECRET_ACCESS_KEY (app/config.py, ligne 10, commit 4c6e176)
+# Révoquée le 2026-12-17 par faresfettah (propriétaire du dépôt), remplacée par une variable d'environnement.
+4c6e176e8d7235c912b989f6a38bb5caf3ee6c70:app/config.py:generic-api-key:10
