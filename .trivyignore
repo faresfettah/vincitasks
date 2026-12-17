@@ -1,0 +1,25 @@
+# Exceptions de sécurité acceptées pour Trivy (règle R8 de la PSSI).
+# Chaque entrée indique : identifiant, composant, justification, qui l'a validée, et une date
+# d'expiration de 30 jours maximum (exp:AAAA-MM-JJ). Passé cette date, Trivy signale de nouveau la
+# CVE et le pipeline redevient rouge : l'exception doit être revue, pas oubliée.
+#
+# Contexte : ces CVE n'ont PAS de correctif Debian 13 à ce jour (statut « affected »).
+# Le pipeline les masque déjà avec ignore-unfixed: true, mais on les documente ici parce qu'elles
+# touchent SQLite, la seule bibliothèque système que VinciTasks utilise réellement.
+#
+# Composant      : libsqlite3-0 3.46.1-7+deb13u2 (image python:3.12-slim)
+# Justification  : VinciTasks n'utilise qu'une table « tasks » au schéma fixe, avec des requêtes
+#                  paramétrées. Elle ne crée pas de table FTS5, n'utilise pas l'extension
+#                  « session », et l'outil en ligne de commande sqlite3 (commande .recover) n'est
+#                  pas installé dans l'image. Un attaquant ne peut atteindre aucune de ces fonctions.
+# Validé par     : RSSI VinciTasks (validation fictive pour le TP), le 2026-12-17
+# Revue          : chaque lundi par le scan programmé ; retirer l'entrée dès qu'un correctif sort.
+
+# FTS5 : déni de service par débordement de tas
+CVE-2026-119373 exp:2027-01-16
+# FTS5 : exécution de code via un index corrompu
+CVE-2026-119374 exp:2027-01-16
+# Extension session : exécution de code via un changeset forgé
+CVE-2026-119379 exp:2027-01-16
+# Commande .recover de l'outil sqlite3 (absent de l'image)
+CVE-2026-119586 exp:2027-01-16

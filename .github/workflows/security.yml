@@ -100,6 +100,7 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          trivyignores: .trivyignore   # exceptions documentées et datées (règle R8)
 
   image:
     name: Image (Trivy et SBOM)
@@ -123,6 +124,7 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+          trivyignores: .trivyignore
       # Le SBOM est produit même si le scan échoue : l'inventaire reste utile (règle R6).
       - name: SBOM CycloneDX
         if: success() || failure()
