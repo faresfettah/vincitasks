@@ -39,6 +39,8 @@ def test_en_tetes_de_securite_presents(client_avec_tache, methode, url, corps, s
     directives = [d.strip() for d in resp.headers.get("Content-Security-Policy", "").split(";")]
     assert "default-src 'none'" in directives
     assert "frame-ancestors 'none'" in directives
+    # base-uri ne retombe pas sur default-src : il doit être défini à part (ZAP 10055, scan n° 2).
+    assert "base-uri 'none'" in directives
 
     # Les données ne sont gardées en cache ni par le navigateur ni par un proxy (ZAP 10049).
     assert resp.headers.get("Cache-Control") == "no-store"
