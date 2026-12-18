@@ -15,6 +15,7 @@ jobs:
   rollback:
     name: Retour arrière en production
     runs-on: ubuntu-latest
+    timeout-minutes: 10   # Jour 4 : un job bloqué s'arrête au lieu d'occuper un runner 6 h (défaut GitHub)
     # Même environnement que le déploiement : le retour arrière doit aussi être approuvé.
     environment: production
     permissions:

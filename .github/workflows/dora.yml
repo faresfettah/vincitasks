@@ -1,0 +1,53 @@
+name: Indicateurs DORA
+
+# Calcule les indicateurs DORA et la performance de la CI avec scripts/dora.py (TP Jour 4, étape 5).
+# Exécuté dans Actions plutôt que sur un poste : la GitHub CLI y est installée et s'authentifie
+# avec le jeton éphémère du job (droits en lecture seule) ; aucun jeton personnel n'est stocké.
+on:
+  workflow_dispatch:
+    inputs:
+      jours:
+        description: "Période analysée, en jours"
+        required: true
+        default: 7
+        type: number
+  # Chaque lundi à 7 h UTC : suivi hebdomadaire des indicateurs.
+  schedule:
+    - cron: "0 7 * * 1"
+
+permissions: {}
+
+jobs:
+  dora:
+    name: Indicateurs DORA
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read    # lister les exécutions des workflows CI, CD et Rollback
+      contents: read   # lire la date des commits (délai de mise en production)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Calcul des indicateurs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          JOURS: ${{ inputs.jours || 7 }}
+        run: |
+          python3 scripts/dora.py --jours "$JOURS" | tee dora.txt
+          {
+            echo "## Indicateurs DORA (${JOURS} jours)"
+            echo ""
+            echo '```'
+            cat dora.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Archivage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: indicateurs-dora
+          path: dora.txt
+          retention-days: 90

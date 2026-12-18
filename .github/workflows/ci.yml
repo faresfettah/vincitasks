@@ -3,6 +3,11 @@ name: CI
 on:
   push:
     branches: [main]
+    # Optimisation (Jour 4) : une fusion qui ne touche que la documentation ne relance pas la CI
+    # (le code n'a pas changé, il a déjà été testé dans la PR).
+    # Pas de filtre sur pull_request : les checks y sont obligatoires, et une PR de documentation
+    # attendrait pour toujours un check qui ne démarre jamais.
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -19,6 +24,7 @@ jobs:
   lint:
     name: Lint (ruff)
     runs-on: ubuntu-latest
+    timeout-minutes: 5   # Jour 4 : un job bloqué s'arrête au lieu d'occuper un runner 6 h (défaut GitHub)
     permissions:
       contents: read   # lire le code
     steps:
@@ -38,6 +44,7 @@ jobs:
     name: Tests (Python ${{ matrix.python-version }})
     needs: lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read   # lire le code
     strategy:
