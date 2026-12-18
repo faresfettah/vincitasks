@@ -1,3 +1,9 @@
+# Règles du scan OWASP ZAP baseline (dast.yml). Une ligne par règle, séparateurs = TABULATIONS :
+# identifiant, FAIL (bloque le pipeline) | WARN (signalé, non bloquant) | IGNORE, puis le nom de l'alerte.
+# Décisions justifiées dans RAPPORT.md (Jour 4, étape 1). Un IGNORE est une exception (règle R8 de la PSSI) :
+# revue le 2026-12-18, à revoir au plus tard le 2027-01-17 (30 jours).
 10021	FAIL	(X-Content-Type-Options Header Missing)
-10038	WARN	(Content Security Policy (CSP) Header Not Set)
-10049	IGNORE	(Non-Storable Content)
+10038	FAIL	(Content Security Policy (CSP) Header Not Set)
+90004	FAIL	(Cross-Origin-Resource-Policy Header Missing or Invalid)
+10063	WARN	(Permissions Policy Header Not Set)
+10049	IGNORE	(Storable and Cacheable Content / Non-Storable Content)
