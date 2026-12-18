@@ -12,7 +12,10 @@ EN_TETES_SECURITE = {
     "X-Content-Type-Options": "nosniff",
     # API JSON : aucune ressource (script, image, style...) ne doit être chargée, la réponse ne peut
     # pas être affichée dans un cadre (clickjacking) ni servir de cible à un formulaire (ZAP 10038).
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; form-action 'none'",
+    # base-uri, frame-ancestors et form-action ne retombent pas sur default-src (ZAP 10055).
+    "Content-Security-Policy": (
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+    ),
     # Les tâches sont des données : ni navigateur ni proxy ne les gardent en cache (ZAP 10049).
     "Cache-Control": "no-store",
     # Un autre site ne peut pas inclure nos réponses comme ressource (<img>, <script>) : protection

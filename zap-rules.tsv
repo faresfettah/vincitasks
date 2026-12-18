@@ -4,6 +4,7 @@
 # revue le 2026-12-18, à revoir au plus tard le 2027-01-17 (30 jours).
 10021	FAIL	(X-Content-Type-Options Header Missing)
 10038	FAIL	(Content Security Policy (CSP) Header Not Set)
+10055	FAIL	(CSP: Failure to Define Directive with No Fallback)
 90004	FAIL	(Cross-Origin-Resource-Policy Header Missing or Invalid)
 10063	WARN	(Permissions Policy Header Not Set)
 10049	IGNORE	(Storable and Cacheable Content / Non-Storable Content)
