@@ -760,3 +760,413 @@ l'environnement `production`, push de la branche `fix/securite`. Aucune valeur d
 conversation ni dans le dépôt.
 
 ## Jour 4 – DAST, non-régression, performance du pipeline
+
+Point de départ : `main` au commit `c58d726` (fin du Jour 3). Tout est passé par des PR :
+
+| PR | Contenu | Étapes |
+|---|---|---|
+| #27 | workflow `dast.yml` et `zap-rules.tsv` | 1 |
+| #28 | en-têtes de sécurité, test de non-régression `test_en_tetes.py`, test IAST | 2 et 3 |
+| #29 | optimisations du pipeline, workflow « Indicateurs DORA », scan de l'image publiée dans le CD | 4, 5 et 6 |
+| #30 | CSP complétée (`base-uri`), à la suite du scan DAST n° 2 | 2 |
+| #31 | README : tableau des workflows ; preuve de `concurrency` et de `paths-ignore` | 4 |
+
+Les trois fichiers de `Ressources_TP4.zip` (`zap-rules.tsv`, `tests/test_iast.py`, `scripts/dora.py`) ont été copiés
+tels quels. Seul `zap-rules.tsv` a ensuite été complété avec mes décisions.
+
+### 1. DAST avec OWASP ZAP (étape 1, PR #27)
+
+**`zap-rules.tsv`** est à la racine. J'ai vérifié les séparateurs avec `cat -t`, qui affiche une tabulation sous la
+forme `^I` : il n'y a aucun espace à la place.
+
+```text
+10021^IFAIL^I(X-Content-Type-Options Header Missing)
+```
+
+**`.github/workflows/dast.yml`** :
+
+- **Déclencheurs** : `workflow_run` sur le workflow `CD` (`types: [completed]`) et `workflow_dispatch`.
+- **Condition du job** : `github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'`.
+  Après un CD en échec, ou une production refusée, le job est sauté.
+- **Recette simulée**, comme au jour 2 : build de l'image (`APP_VERSION=dast`), `scripts/deploy.sh recette`,
+  `scripts/smoke-test.sh dast`, puis création d'une tâche de test (`curl -X POST /tasks`).
+- **Scan** : la commande du TP (`zap-baseline.py -t http://localhost:8000/tasks -c zap-rules.tsv ... -I`), avec
+  l'image ZAP épinglée par digest (ZAP 2.17.1), comme Semgrep au jour 3. `-I` : un WARN seul ne fait pas échouer ; une
+  alerte classée FAIL rend le job rouge.
+- **Archivage** : `zap-rapport.html` et `zap-rapport.json` avec `actions/upload-artifact` (`if: always()`, 90 jours,
+  règle R10).
+- **Résumé du run** : un tableau des alertes est ajouté au résumé (lu dans le JSON avec `jq`). On voit le résultat
+  sans télécharger l'artefact.
+- **Moindre privilège** : `permissions: {}` puis `contents: read`, `persist-credentials: false`,
+  `timeout-minutes: 15`.
+
+**Alerte Semgrep sur ma première version.** Semgrep (Code scanning) a bloqué la PR #27 avec l'alerte
+`workflow-run-target-code-checkout`. Je faisais un `checkout` de `github.event.workflow_run.head_sha`. Avec
+`workflow_run`, le job a les droits du dépôt : si l'événement venait d'un code non fiable (une PR d'un fork), ce code
+s'exécuterait avec ces droits (« pwn request »). Ici, le CD ne tourne que sur `main` et sur les tags, donc le risque
+était faible. J'ai quand même corrigé :
+
+- le job teste `main` (`github.sha`) ;
+- il affiche un avertissement si ce n'est pas le commit que le CD vient de déployer.
+
+L'alerte s'est fermée toute seule et la conversation de la PR a été résolue.
+
+**Scan n° 1** (run DAST n° 1, `main` à `1cf4617`, lancé à la main) : **rouge** en 1 min 34 s, à cause de la règle
+10021 classée FAIL.
+
+![DAST n° 1 rouge](docs/captures/jour4-etape1-dast-scan1-rouge.jpg)
+
+![Rapport HTML ZAP du scan n° 1](docs/captures/jour4-etape1-rapport-zap-scan1.jpg)
+
+Dans le rapport JSON, les alertes 10038 et 10063 viennent des pages 404 de Flask (`/`, `/robots.txt`,
+`/sitemap.xml`), qui sont en HTML. Les alertes 10021 et 90004 viennent de `/tasks` (JSON).
+
+**Décisions** (dans `zap-rules.tsv`) :
+
+| Règle | Alerte (risque ZAP) | Décision | Justification et lien avec la PSSI |
+|---|---|---|---|
+| 10021 | `X-Content-Type-Options` manquant (Low) | **FAIL** (déjà dans le fichier de départ) | Sans `nosniff`, un navigateur peut lire une réponse JSON contenant un titre saisi par un utilisateur comme du HTML ou du JavaScript (XSS). Le correctif tient en une ligne. R9 : une faille corrigeable trouvée en recette doit bloquer. |
+| 10038 | CSP absente (Medium) | **FAIL** (WARN au départ) | Risque Medium. Une API JSON ne charge aucune ressource : `default-src 'none'` ne casse rien. Je l'ai passée en FAIL une fois corrigée, pour qu'un retour en arrière bloque. |
+| 90004 | `Cross-Origin-Resource-Policy` absent (Low) | **FAIL** | Un autre site pourrait inclure nos réponses comme ressource (attaques de type Spectre). `same-origin` ne gêne pas un client normal de l'API : les requêtes `fetch` en mode CORS ne sont pas concernées. Correctif gratuit, donc bloquant. |
+| 10063 | `Permissions-Policy` absent (Low) | **WARN** | Cet en-tête limite les fonctions du navigateur (caméra, géolocalisation, etc.) pour une page qui exécute du code. Ici, aucune réponse ne peut exécuter de script (CSP `default-src 'none'`). Risque faible : l'alerte reste visible dans chaque rapport, sans bloquer. |
+| 10049 | Contenu stockable en cache (Informational) | **IGNORE** | Alerte d'information : ZAP indique seulement si une réponse peut être mise en cache. J'ai corrigé le fond (`Cache-Control: no-store`), et c'est `test_en_tetes.py` qui le garantit. Un IGNORE est une exception (R8) : justifiée dans le fichier, datée du 18/12, à revoir avant le 17/01/2027. |
+| 10055 | CSP : directive sans repli (Medium) | **FAIL** (ajoutée après le scan n° 2) | Voir §2 : `base-uri` ne retombe pas sur `default-src`. |
+
+Ma règle de décision :
+
+- **FAIL** si le risque est Medium ou plus, ou si le correctif tient en une ligne sans effet de bord ;
+- **WARN** si le risque est faible pour une API JSON ;
+- **IGNORE** seulement pour une alerte d'information, avec une date de revue.
+
+### 2. Correction et test de non-régression (étape 2, PR #28 et #30)
+
+Dans `app/__init__.py`, une fonction `@app.after_request` ajoute 4 en-têtes à **toutes** les réponses. Les erreurs sont
+comprises : Flask appelle aussi cette fonction pour les 404 et les 405.
+
+```python
+EN_TETES_SECURITE = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": (
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+    ),
+    "Cache-Control": "no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+
+def create_app(test_config=None):
+    ...
+    @app.after_request
+    def ajouter_en_tetes_securite(response):
+        for nom, valeur in EN_TETES_SECURITE.items():
+            response.headers[nom] = valeur
+        return response
+```
+
+**`tests/test_en_tetes.py`** :
+
+- 9 requêtes : `/health`, `/tasks` en GET et en POST, `/tasks/1`, `/tasks/search`, un 400, deux 404 et un 405 ;
+- pour chacune, il vérifie les 4 en-têtes et les directives de la CSP ;
+- les valeurs attendues sont écrites en dur dans le test, et non importées du code.
+
+Je l'ai commité **avant** la correction (commit `e084963`) : 9 échecs. Après la correction (commit `b9a61c8`) :
+9 réussites.
+
+![Test des en-têtes avant et après la correction](docs/captures/jour4-etape2-test-en-tetes-avant-apres.jpg)
+
+C'est le **test de non-régression du DAST**. Il tourne dans la CI à chaque PR, en moins d'une seconde, alors que le
+DAST ne tourne qu'après le CD. Si quelqu'un retire un en-tête, la PR devient rouge avant la fusion.
+
+**Scan n° 2** (`fbb58ff`, après la PR #28) : **vert**. Mais une nouvelle alerte Medium est apparue : **10055 « CSP:
+Failure to Define Directive with No Fallback »**. Le rapport JSON précise que `base-uri` ne retombe pas sur
+`default-src`. Ma CSP définissait déjà `frame-ancestors` et `form-action`, qui ont le même problème, mais j'avais oublié
+`base-uri`. Le DAST a donc trouvé un défaut dans ma propre correction.
+
+![DAST n° 2 vert, avec la nouvelle alerte 10055](docs/captures/jour4-etape2-dast-scan2-vert.jpg)
+
+J'ai appliqué la même méthode dans la PR #30 :
+
+1. le test d'abord : `base-uri 'none'` attendu, 9 échecs ;
+2. puis la correction ;
+3. enfin, 10055 passe en FAIL dans `zap-rules.tsv`.
+
+**Scan n° 4** (`3cee406`, après la PR #30) : **vert**. Il ne reste que les deux alertes acceptées : 10063 (WARN,
+3 occurrences) et 10049 (IGNORE, 3 occurrences). Plus aucune alerte classée FAIL. Le scan n° 5 (`7fa97d7`, lancé pour
+mesurer l'étape 4) donne le même résultat.
+
+![DAST n° 4 vert : seules 10063 (WARN) et 10049 (IGNORE) restent](docs/captures/jour4-etape2-dast-scan4-vert.jpg)
+
+Le scan n° 3 est un doublon du n° 2, sur le même commit : il a été lancé deux fois depuis l'interface, sans doute un
+double clic de ma part. Je l'ai gardé comme deuxième mesure « avant » pour l'étape 4.
+
+### 3. IAST pédagogique (étape 3, PR #28)
+
+Comment `tests/test_iast.py` détecte une injection :
+
+1. **Puits instrumenté** : une fixture remplace `routes.get_db` par une sonde qui enveloppe la connexion SQLite et
+   intercepte chaque appel à `execute(sql, params)`.
+2. **Marqueur** : les requêtes de test envoient la chaîne `ZZTAINTZZ` dans les entrées (titre, paramètre `q`,
+   document YAML).
+3. **Flux** : si le marqueur apparaît dans le **texte** SQL, et pas dans les paramètres liés, l'entrée utilisateur a
+   atteint la requête sans paramétrage.
+4. La sonde garde la requête fautive, et le test échoue si la liste n'est pas vide.
+5. C'est de l'IAST : l'application tourne vraiment (client de test Flask), et on observe ce qui arrive dans le puits
+   pendant l'exécution.
+
+Sur le **code de départ** (branche créée depuis le premier commit `4c6e176`) : **1 échec et 2 réussites**. L'échec
+porte sur `/tasks/search` : la requête contient `LIKE '%ZZTAINTZZ%'`.
+
+![IAST : échec sur le code de départ](docs/captures/jour4-etape3-iast-echec-code-depart.jpg)
+
+Sur le **code corrigé** du jour 3 (`main`) : **3 réussites**. Le test est maintenant dans `tests/` : il tourne à chaque
+CI.
+
+![IAST : succès sur le code corrigé](docs/captures/jour4-etape3-iast-succes-code-corrige.jpg)
+
+**Ce que ce test ne peut pas détecter, et pourquoi :**
+
+- **La désérialisation YAML** (`yaml.load` du code de départ). Le cas `/tasks/import` passe sur le code de départ, car
+  le titre importé est bien inséré avec `?`. La faille est dans `yaml.load` lui-même, qui n'est pas un puits surveillé :
+  seul le SQL est instrumenté.
+- **Les failles qui ne sont pas un flux vers le SQL** : secret dans le code, `debug=True`, en-têtes manquants,
+  dépendance vulnérable, absence d'authentification. Il faudrait d'autres puits, ou d'autres outils (SAST, SCA, DAST).
+- **Ce que les tests n'exercent pas.** La sonde ne voit que les 3 requêtes envoyées. Une nouvelle route vulnérable sans
+  test passe inaperçue : l'IAST dépend de la couverture des tests.
+- **Une entrée transformée** avant d'arriver dans le SQL (majuscules, encodage, découpage). Le marqueur n'est plus
+  reconnaissable, alors que l'injection reste possible.
+- **L'injection de second ordre** : une valeur enregistrée par une requête, puis relue et concaténée par une autre. Le
+  test n'enchaîne pas les deux temps.
+- **Les appels qui contournent la sonde.** Seul `execute()` sur l'objet renvoyé par `routes.get_db` est intercepté.
+  Restent invisibles : `executescript()`, `executemany()`, `db.cursor().execute(...)`, ou un `get_db` importé dans un
+  autre module.
+
+### 4. Performance du pipeline (étape 4, PR #29)
+
+Durées relevées avant les optimisations, sur les dernières exécutions (17 et 18/12, via l'API GitHub) :
+
+| Workflow | Exécutions mesurées | Durée totale | Détail |
+|---|---|---|---|
+| CI | 15 dernières (17 et 18/12) | médiane 53 s (34 à 98 s) | 3 jobs en parallèle : lint 9 s, tests 3.12 13 s, tests 3.11 19 s (run n° 56) |
+| Sécurité | 15 dernières | médiane 55 s (45 à 97 s) | 6 jobs en parallèle, 153 à 164 s de runner au total. Le plus long : Image, 38 à 46 s, dont 11 à 14 s de construction |
+| CD | n° 6 à 10, jusqu'à l'attente d'approbation | 45 à 79 s | Image 38 s, recette 16 s, puis attente humaine de l'approbation `production` |
+| DAST | n° 1 à 3 | 1 min 34 s à 1 min 53 s | job 85 à 105 s : construction de l'image 15 à 23 s, scan ZAP 63 à 74 s |
+
+Les durées totales comprennent l'attente d'un runner : d'un run à l'autre, elles varient du simple au double (CI :
+34 à 98 s). Je compare donc des médianes et la durée des étapes, pas un seul run contre un autre.
+
+Optimisations appliquées (PR #29) :
+
+1. **Cache des couches Docker** (`cache-from` et `cache-to: type=gha`, avec Buildx) pour l'image scannée par Sécurité
+   (job Image) et pour l'image du DAST. Le CD l'utilisait déjà depuis le jour 2 : les trois workflows partagent
+   maintenant le même cache. `pull: true` est gardé : on récupère toujours la dernière image de base, avec ses
+   correctifs.
+2. **`concurrency` sur Sécurité** : `group: securite-${{ github.ref }}`, avec `cancel-in-progress` seulement pour les
+   PR. Un nouveau commit sur une PR annule l'analyse du précédent. Sur `main`, chaque commit garde son analyse
+   complète (preuve, règle R10). La CI avait déjà son `concurrency` depuis le jour 1.
+3. **`timeout-minutes` sur chaque job** (5 à 15 min selon le job). Sans cela, un job bloqué occupe un runner pendant
+   6 h, la valeur par défaut de GitHub.
+4. **`paths-ignore` (`**.md`, `docs/**`)** sur les `push` vers `main`, pour la CI et Sécurité (le CD l'avait déjà).
+   Volontairement **pas** sur `pull_request` : les checks y sont obligatoires. Une PR de documentation attendrait
+   pour toujours un check qui ne démarre jamais, et ne pourrait pas être fusionnée.
+
+Mesures après les optimisations :
+
+| Workflow | Durée avant | Optimisation | Durée après |
+|---|---|---|---|
+| Sécurité, sur une PR qui reçoit un 2e commit | run complet du commit remplacé : 1 min 03 s, **165 s de runner** (6 jobs) | `concurrency` avec `cancel-in-progress` sur les PR | run n° 57 annulé après 26 s : **77 s de runner**, soit **88 s économisées (−53 %)** |
+| CI, même situation | 58 s, 42 s de runner | `concurrency` (en place depuis le jour 1, vérifiée ici) | run n° 74 annulé après 19 s : 10 s de runner (−32 s) |
+| CI + Sécurité + CD sur une fusion qui ne touche que la documentation | 3 workflows lancés : CI ≈ 55 s, Sécurité ≈ 55 s, CD ≈ 70 s (puis une approbation à donner). Environ **4 min 20 s de runner** | `paths-ignore: ["**.md", "docs/**"]` sur `push` | **0 run** : fusion de la PR #31 (`7fa97d7`) |
+| DAST, construction de l'image | 15 / 23 / 16 s (runs 1 à 3) | cache Docker `type=gha` (Buildx) | **4 / 5 s** (« Cached 50 % »), mais il faut installer Buildx : 13 / 9 s. Total : 17 / 14 s |
+| DAST, job complet | 89 / 105 / 85 s (médiane 89 s) | (même cache) | 80 / 85 s (runs 4 et 5) |
+| Sécurité, job Image | 46 / 38 s (construction 14 / 11 s) | cache Docker `type=gha,mode=max` | 42 / 56 s (construction 11 / 8 s, mais Buildx 6 à 10 s et nettoyage 4 à 8 s en plus) |
+| Tous les jobs | pire cas : **6 h** par job bloqué (valeur par défaut de GitHub) | `timeout-minutes` (5 à 15 min) | pire cas : **15 min** |
+
+![Concurrency : les runs n° 74 (CI) et n° 57 (Sécurité) du premier commit sont annulés](docs/captures/jour4-etape4-concurrency-annulation.jpg)
+
+![paths-ignore : aucun workflow sur la fusion 7fa97d7, qui ne touche que README.md](docs/captures/jour4-etape4-paths-ignore-aucun-run.jpg)
+
+![Cache Docker du DAST : construction en 2 s, 50 % des étapes en cache](docs/captures/jour4-etape4-cache-docker-dast.jpg)
+
+**Analyse :**
+
+- **Les vrais gains viennent des exécutions évitées** (`paths-ignore` et `concurrency`). Elles ne rendent pas un run
+  plus rapide, mais elles libèrent des runners. Cela compte : entre 14:57 et 15:01 UTC, Dependabot a ouvert neuf
+  PR, qui ont occupé les runners. Le job Image du run Sécurité n° 49 sur `main` a attendu un runner pendant 31 s, et
+  le run est monté à 1 min 29 s, contre 55 s de médiane.
+- **Le cache Docker ne fait presque rien gagner sur ce projet.** L'image est petite : sa construction ne prend que 11
+  à 23 s. Le cache la ramène à 4 à 11 s, mais l'installation de Buildx (6 à 13 s) et l'export du cache mangent le
+  gain. Bilan : nul sur le DAST (89 s → 80 et 85 s, un écart du même ordre que la variation du scan ZAP lui-même,
+  ±10 s), et négatif sur le job Image de Sécurité. Le cache deviendra utile si l'image grossit (dépendances à
+  compiler, gros paquets). Je le garde pour l'instant, car il est partagé avec le CD. Si les mesures des prochaines
+  semaines confirment l'absence de gain, je le retirerai de Sécurité.
+- **`timeout-minutes` ne change rien quand tout va bien** : c'est une borne sur le pire cas (6 h → 15 min par job).
+- **Le nouveau job `scan-image` du CD** (étape 6) prend 11 s, en parallèle de la recette (17 s). Le chemin jusqu'à
+  l'approbation de la production ne s'allonge pas : 69 s avant (CD n° 9), 73 s après (CD n° 12).
+- **Pistes suivantes** : passer CodeQL (le job le plus long de Sécurité, 34 à 48 s) en scan quotidien au lieu de
+  chaque PR ; tester une seule version de Python sur les PR et les deux sur `main`.
+
+### 5. Indicateurs DORA et SLO (étape 5, PR #29)
+
+La GitHub CLI n'est pas installée sur mon Mac (pas de Homebrew). J'ai donc exécuté le script du TP dans GitHub
+Actions : c'est le workflow **« Indicateurs DORA »** (`dora.yml`), lancé à la main et chaque lundi. La commande est
+la même que dans le TP, `python3 scripts/dora.py --jours 7`. `gh` y est déjà installé et s'authentifie avec le jeton
+éphémère du job (`GH_TOKEN`), en lecture seule (`actions: read`, `contents: read`). Avantage : aucun jeton
+personnel stocké sur un poste. La sortie est dans le résumé du run et en artefact (90 jours).
+
+Sortie du run « Indicateurs DORA » n° 1 (`main` à `74fb19b`, 18/12, 18 s) :
+
+```text
+=== Indicateurs DORA sur 7 jours ===
+Fréquence de déploiement : 4, soit 0.57 par jour
+Délai de mise en production : médiane 3.2 min
+Taux d'échec des changements : 40 % (1 rollback(s))
+Temps de restauration (rollback) : médiane 1.2 min
+
+=== Performance de la CI (61 exécutions) ===
+Durée médiane : 0.6 min, p95 : 1.1 min
+Taux de succès : 95 %
+SLO 95 % des CI < 10 min : respecté
+```
+
+![Indicateurs DORA dans le résumé du run](docs/captures/jour4-etape5-dora.jpg)
+
+**Ce que le script a compté.** Sur la fenêtre, le CD a 5 exécutions terminées : n° 1 (`main`, `85bfdec`), n° 2
+(tag `v1.0.0`, même commit), n° 3 (`019be48`), n° 4 (`b790e1d`, en échec) et n° 5 (tag `v1.1.0`, même commit que le
+n° 4). Il y a aussi 1 rollback (jour 2). Les runs CD n° 6 à 11 attendent encore l'approbation de la production : ils
+ne sont pas « terminés », donc le script les ignore.
+
+**Critique des hypothèses :**
+
+| Hypothèse du script | Effet sur nos chiffres | Réaliste ? | Ce qu'une vraie équipe changerait |
+|---|---|---|---|
+| Un déploiement = un run CD réussi | 4 « déploiements », mais seulement 3 commits distincts : le run de `main` et celui du tag comptent deux fois le même code. | Non. Un run vert ne prouve pas qu'une production a changé. | Compter les déploiements réussis dans l'environnement `production` (API Deployments de GitHub), une seule fois par commit. |
+| Un échec = un run CD en échec, ou un rollback | 40 %. Mais le CD n° 4 est un déploiement **que j'ai refusé** volontairement (doublon du tag `v1.1.0`), pas un changement défectueux. Le seul vrai échec est la 1.1.0 (erreur 500 sur une base créée en 1.0.0, jour 2) : 1 sur 3, soit 33 %. | Non. Un refus d'approbation est le contrôle qui fonctionne, pas un échec. | Échec = un changement qui provoque un incident en production (rollback, correctif urgent, `revert`), relié à un ticket ou à une étiquette `incident`. Un run rouge à cause d'un runner, ou un refus, ne compte pas. |
+| Délai = date du commit → fin du run CD | 3,2 min. Pour une fusion faite dans GitHub, le « commit » est le commit de fusion : on mesure presque seulement la durée du CD. Les heures passées entre le premier commit et la fusion sont oubliées. | Non, très optimiste. | Mesurer du **premier commit de la PR** (ou de son ouverture) jusqu'au déploiement en production. |
+| Les runs non terminés sont ignorés | Les CD n° 6 à 11 (code des jours 3 et 4) attendent l'approbation, les plus anciens depuis plus de 24 h. Ils ne comptent nulle part. Les changements les plus lents sont exclus : c'est un biais du survivant. | Non. | Suivre aussi l'âge des changements fusionnés mais pas encore en production. |
+| Restauration = durée du workflow de rollback | 1,2 min : seulement l'exécution du workflow. La détection et la décision ne sont pas comptées. Au jour 2, entre la mise en production de la 1.1.0 (vers 13:56 UTC) et le test de fumée réussi sur la 1.0.0 (14:00:37), il s'est passé environ 4 min. | Non. | Mesurer de l'**alerte** (supervision) jusqu'au **retour à la normale** (test de fumée ou SLO revenus au vert). |
+| CI : durée = création → fin ; succès = conclusion `success` | Les runs **annulés** par `concurrency` et les échecs **volontaires** des démonstrations comptent comme des échecs. Les runs de Dependabot sont mélangés à ceux des humains. | En partie. | Exclure les runs annulés, séparer les bots et les humains, ne compter que `main` pour la fiabilité. |
+| Fenêtre de 7 jours | 4 déploiements : un seul événement fait bouger le taux d'échec de 20 points. | Non, l'échantillon est trop petit. | Fenêtre glissante de 30 à 90 jours, et suivre la tendance plutôt qu'une valeur. |
+
+**SLO.** « 95 % des CI en moins de 10 min » est respecté très largement (p95 = 1,1 min) : il ne protège de rien. Je
+propose des objectifs proches de ce qu'on mesure, pour qu'une dégradation se voie tout de suite :
+
+| SLO proposé | Mesure actuelle | Pourquoi |
+|---|---|---|
+| p95 de la CI < 3 min | 1,1 min | Le retour au développeur doit rester rapide. Une seule dépendance lente le ferait sortir. |
+| p95 de Sécurité < 5 min | médiane 55 s, max 1 min 37 s | Ses checks bloquent la fusion. |
+| Délai PR fusionnée → production < 1 jour ouvré | plus de 24 h pour les CD n° 6 à 8, toujours en attente | Une approbation qui traîne crée de l'écart entre `main` et la production. |
+| Taux d'échec des changements < 15 % | 33 % (1 sur 3) | Valeur courante d'une équipe performante. |
+| Restauration < 1 h, de l'alerte au retour à la normale | ≈ 4 min (exercice du jour 2) | Le rollback par digest est prêt et testé. |
+
+### 6. Analyse de cause d'un échec (étape 6)
+
+J'ai choisi le premier échec du pipeline de sécurité sur `main`, parce qu'il touche la production.
+
+**Symptôme.**
+
+- Workflow **Sécurité**, run n° 16, sur `main` à `1e16a3a` (fusion de la PR #22), le 17/12 à 13:31 UTC.
+- Job **Image (Trivy et SBOM)**, étape **Trivy (image)**, en échec avec le message
+  `Total: 11 (HIGH: 11, CRITICAL: 0)` puis `Error: Process completed with exit code 1.`
+- Le même run avait deux autres jobs rouges (Bandit et pip-audit), traités au jour 3. J'analyse ici le job Image.
+
+![Log Trivy du run Sécurité n° 16 : 11 vulnérabilités HIGH dans l'image](docs/captures/jour4-etape6-rca-trivy-image.jpg)
+
+**Composant en cause : une dépendance.** C'est l'image de base `python:3.12-slim` (Debian 13.8), et non notre code.
+Les paquets système `libc-bin` et `libc6` (glibc), `libssl3t64`, `openssl` et `openssl-provider-legacy`, `libzstd1`,
+`login.defs` et `passwd` étaient dans une version vulnérable, alors que Debian publiait déjà la version corrigée (état
+`fixed`).
+
+**Les cinq pourquoi :**
+
+1. **Pourquoi le job est-il rouge ?** Trivy trouve 11 vulnérabilités HIGH qui ont un correctif, et le job est
+   configuré pour échouer dans ce cas (`exit-code: 1`, règle R3).
+2. **Pourquoi ces paquets sont-ils vulnérables dans notre image ?** L'image de base contient les paquets du jour où
+   elle a été construite. Debian a publié les correctifs après, et notre Dockerfile n'appliquait pas les mises à jour
+   du système.
+3. **Pourquoi ne l'a-t-on pas vu plus tôt ?** Jusqu'au jour 3, aucun outil ne regardait le contenu de l'image. La CI
+   testait le code Python, pas le système de l'image.
+4. **Pourquoi cela a-t-il atteint la production ?** Le CD construisait, publiait et déployait sans aucun contrôle de
+   vulnérabilités. Je l'ai vérifié : l'image `1.1.0`, déployée le 16/12 (digest `e49ecd36…`), contient exactement
+   les 11 mêmes CVE HIGH (scan Trivy en local sur l'image tirée de GHCR). Et le scan ajouté au jour 3 porte sur une
+   image reconstruite à part dans *Sécurité* : il ne bloque pas le CD.
+5. **Pourquoi aucun contrôle ne bloquait-il le CD ?** **Cause racine** : le pipeline a été construit « fonctionnel
+   d'abord ». Les règles R3 et R5 de la PSSI (aucune vulnérabilité HIGH corrigeable, image scannée avant
+   publication) n'étaient traduites en aucun contrôle bloquant **sur le chemin de livraison**. Et rien ne prévoyait de
+   rafraîchir régulièrement l'image de base.
+
+**Correction :**
+
+- `apt-get upgrade` dans le Dockerfile (commit `a7e96f3`, PR #23) : les 11 CVE sont corrigées au build.
+- Les CVE sans correctif Debian sont documentées dans `.trivyignore`, avec une justification et une date
+  d'expiration (règle R8).
+
+**Contrôles ajoutés pour que cela ne se reproduise pas :**
+
+| Quand | Contrôle | Effet |
+|---|---|---|
+| Jour 3 | Trivy image dans Sécurité, check obligatoire `Image (Trivy et SBOM)` | Une PR qui introduit une vulnérabilité HIGH corrigeable ne peut plus être fusionnée. |
+| Jour 3 | Scan programmé chaque lundi et Dependabot (écosystème `docker`) | Une CVE publiée après la fusion est vue au plus tard le lundi suivant, et une PR propose la nouvelle image de base. |
+| **Jour 4** (PR #29) | Job **`scan-image`** dans `cd.yml` : Trivy sur l'image **publiée**, par son digest. `deploy-production` en dépend (`needs`). | L'image qui part en production est exactement celle qui a été scannée. Si elle a une vulnérabilité HIGH corrigeable, la production est bloquée. Premiers passages : CD n° 11 et n° 12, verts (11 s pour le n° 12). |
+
+![CD n° 12 : le scan de l'image publiée passe avant le déploiement en production](docs/captures/jour4-etape6-cd-scan-image.jpg)
+
+**Ce qui reste à faire :** épingler l'image de base par digest (Dependabot la mettra à jour), et reconstruire
+l'image chaque semaine même sans changement de code, pour récupérer les correctifs Debian. Autre constat : la
+dernière version déployée en production (simulée) reste la 1.0.0, restaurée au jour 2. Elle a les mêmes 11 CVE HIGH
+(vérifié avec Trivy) et l'injection SQL du code de départ. Les correctifs
+des jours 3 et 4 attendent dans les CD n° 6 à 12 l'approbation de la production. Un délai de mise en production
+trop long est aussi un risque de sécurité.
+
+### 7. Matrice PSSI : mise à jour
+
+Seules les lignes qui changent par rapport à la matrice du jour 3 sont reprises.
+
+| Règle | Contrôle automatisé | Où dans le pipeline | Preuve produite | Limite ou risque résiduel |
+|---|---|---|---|---|
+| **R9** DAST sur la recette avant la production | **Couverte en partie (nouveau)** : OWASP ZAP *baseline* avec `zap-rules.tsv` (FAIL : 10021, 10038, 10055, 90004) ; `tests/test_en_tetes.py` comme test de non-régression | `dast.yml` après chaque CD réussi, ou à la main ; `test_en_tetes.py` dans la CI de chaque PR | rapports `zap-rapport.html` et `.json` archivés 90 jours ; tableau des alertes dans le résumé du run ; tests verts | **Le DAST tourne après le CD, donc après la production** : il signale, il ne bloque pas « avant toute mise en production ». Proposition : un job ZAP dans `cd.yml` entre `deploy-recette` et `deploy-production`. Autres limites : le scan *baseline* est passif (aucune attaque envoyée) ; le robot de ZAP ne trouve que 4 adresses de cette API JSON (il faudrait lui donner une description OpenAPI). Enfin, le déclenchement automatique après le CD n'a encore jamais eu lieu, car tous les CD depuis le jour 3 attendent l'approbation de la production. |
+| **R5** Image de base minimale et maintenue, non-root, scannée avant publication | Dockerfile `python:3.12-slim`, `USER 10001`, `apt-get upgrade` ; Trivy image dans Sécurité ; **nouveau : job `scan-image` dans `cd.yml`** | `security.yml` (PR) ; `cd.yml` : `scan-image` avant `deploy-production` | log Trivy du job `scan-image` (CD n° 11 et 12) | La limite du jour 3 est réglée pour la production : l'image scannée est celle qui est déployée, par son digest. Mais elle est déjà **publiée** sur GHCR quand on la scanne. Il faudrait la pousser sous une étiquette temporaire, puis lui donner sa vraie étiquette seulement si le scan est vert. La base n'est toujours pas épinglée par digest. |
+| **R3** Aucune vulnérabilité HIGH/CRITICAL corrigeable | (inchangé) + `scan-image` du CD | voir R5 | voir R5 | Une CVE publiée **après** le déploiement n'est vue qu'au scan du lundi. Et une image déjà en production n'est jamais re-scannée (cas de la 1.0.0, voir l'étape 6). |
+| **R10** Journaux et preuves conservés au moins 90 jours | (inchangé) + rapports ZAP et indicateurs DORA en artefacts, `retention-days: 90` | `dast.yml`, `dora.yml` | artefacts `zap-rapport` et `indicateurs-dora` | Même limite qu'au jour 3 : tout reste chez GitHub, et 90 jours est le minimum exact. |
+
+**Ce qui bloque, et pourquoi :**
+
+- **Avant la fusion** (checks obligatoires) : lint, tests (dont `test_en_tetes.py` et `test_iast.py`), gitleaks,
+  Bandit, pip-audit et Trivy, Trivy image. Ce sont des contrôles rapides, déterministes, avec peu de faux positifs :
+  on peut les rendre bloquants sans gêner l'équipe.
+- **Avant la production** : l'approbation humaine (R2) et, depuis aujourd'hui, `scan-image` (R3 et R5).
+- **Après la production, sans bloquer** : le DAST. Il dépend d'une application démarrée et il est plus lent. Ses
+  alertes FAIL rendent le run rouge, mais la version est déjà partie. C'est la principale limite à corriger.
+- **Visible, mais non bloquant** : Semgrep et CodeQL (Code scanning), les alertes WARN de ZAP (10063), les
+  indicateurs DORA.
+
+### Difficultés et remarques
+
+- **Alerte Semgrep sur `workflow_run`** : ma première version de `dast.yml` faisait un `checkout` du commit de
+  l'événement. C'est le schéma d'attaque « pwn request ». Je ne connaissais pas ce risque : c'est l'outil du jour 3
+  qui me l'a appris (§1).
+- **Le DAST a trouvé un défaut dans ma propre correction** (`base-uri` absent de la CSP). Cela montre l'intérêt de
+  rescanner après chaque correction, et pas seulement de vérifier que l'alerte d'origine a disparu.
+- **Le déclenchement automatique du DAST n'a jamais eu lieu** : il attend un CD *terminé avec succès*, et tous les CD
+  depuis le jour 3 attendent l'approbation de la production. Tous les scans de ce rapport ont été lancés à la main
+  (`workflow_dispatch`).
+- **Le run DAST n° 3 est un doublon** (deux clics sur « Run workflow »). Je l'ai gardé comme mesure supplémentaire.
+- **Mesurer la performance est difficile** : la durée d'un même workflow varie du simple au double selon l'attente
+  d'un runner (les PR Dependabot arrivent par vagues). Il faut plusieurs mesures et regarder les étapes. Une seule
+  mesure m'aurait fait conclure, à tort, que le cache Docker faisait gagner 9 s sur le DAST.
+- **Le cache Docker ne sert presque à rien sur une petite image** (§4). Je m'attendais à un gros gain.
+- **Les checks obligatoires en mode « strict »** obligent à mettre chaque PR à jour avec `main` avant de la fusionner,
+  ce qui relance CI et Sécurité. Avec 4 PR à la suite, cela fait beaucoup d'exécutions.
+- **`gh` n'est pas installé sur mon poste** (pas de Homebrew). Exécuter `dora.py` dans GitHub Actions a été plus
+  simple, et évite de stocker un jeton personnel.
+- **Limite de l'API GitHub sans authentification** (60 requêtes par heure) : atteinte pendant la collecte des durées.
+  Il a fallu attendre la remise à zéro.
+
+### Usage de l'IA (Jour 4)
+
+Comme aux jours précédents, j'ai travaillé avec Claude Code : écriture de `dast.yml`, de `dora.yml`, des tests et des
+corrections ; ouverture et fusion des PR ; lancement des scans ; collecte des durées par l'API GitHub ; captures et
+rédaction de ce rapport. Les décisions de `zap-rules.tsv` et l'analyse de cause sont justifiées dans ce rapport, pour que je puisse les
+défendre à l'oral.
+
+L'assistant n'a fait aucune action sensible à ma place : il n'a approuvé aucun déploiement en production, n'a saisi
+aucun secret et n'a validé aucun code de confirmation GitHub. Les rapports ZAP n'ont été téléchargés que depuis
+mon propre dépôt, pour les lire (étape 1).
