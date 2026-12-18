@@ -14,6 +14,7 @@ jobs:
   image:
     name: Image Docker
     runs-on: ubuntu-latest
+    timeout-minutes: 15   # Jour 4 : un job bloqué s'arrête au lieu d'occuper un runner 6 h (défaut GitHub)
     permissions:
       contents: read
       packages: write
@@ -67,6 +68,7 @@ jobs:
     name: Déploiement recette
     needs: image
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: recette
     permissions:
       contents: read   # récupérer les scripts de déploiement
@@ -93,10 +95,39 @@ jobs:
         env:
           VERSION: ${{ needs.image.outputs.version }}
 
+  # Jour 4 (analyse de cause, étape 6) : l'image réellement publiée est scannée par son digest
+  # avant toute mise en production. Jusqu'ici seul un build « jumeau » était scanné (security.yml),
+  # et les images 1.0.0 et 1.1.0 sont parties en production avec 11 CVE HIGH corrigeables.
+  # Le job tourne en parallèle de la recette : il ne ralentit pas la mise en recette.
+  scan-image:
+    name: Scan de l'image publiée (Trivy)
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read   # lire .trivyignore (le paquet GHCR est public : aucun jeton transmis à Trivy)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # aucun job ne pousse dans le dépôt
+
+      - name: Trivy (image publiée, par digest)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.1
+          scan-type: image
+          image-ref: ${{ needs.image.outputs.image }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore   # mêmes exceptions datées que security.yml (règle R8)
+
   deploy-production:
     name: Déploiement production
-    needs: [image, deploy-recette]
+    # Pas de production sans recette réussie ni image sans CVE HIGH/CRITICAL corrigeable.
+    needs: [image, deploy-recette, scan-image]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Environnement protégé : le job attend l'approbation d'un relecteur.
     environment: production
     permissions:
@@ -151,6 +182,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: deploy-production
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write   # créer la release
     steps:

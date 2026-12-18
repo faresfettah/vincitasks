@@ -1,0 +1,102 @@
+name: DAST
+
+# Test de sécurité dynamique (règle R9 de la PSSI) : l'application tourne, ZAP l'attaque de l'extérieur.
+on:
+  # Après chaque exécution du workflow CD (le job ne continue que si le CD a réussi).
+  workflow_run:
+    workflows: [CD]
+    types: [completed]
+  # Lancement manuel, depuis l'onglet Actions.
+  workflow_dispatch:
+
+# Moindre privilège : aucun droit par défaut, chaque job déclare ce dont il a besoin.
+permissions: {}
+
+jobs:
+  zap:
+    name: DAST (OWASP ZAP baseline)
+    # Uniquement si le CD a réussi, ou en lancement manuel.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read   # lire le code et les règles ZAP
+    steps:
+      # Pas de « ref: head_sha » : avec workflow_run, on ne récupère jamais un code désigné par
+      # l'événement (risque « pwn request » signalé par Semgrep). On teste main (github.sha).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # le job ne pousse rien
+
+      # Normalement identiques ; sinon un autre push a eu lieu entre-temps et on le signale.
+      - name: Commit testé et commit déployé
+        if: github.event_name == 'workflow_run'
+        env:
+          DEPLOYE: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$DEPLOYE" != "$GITHUB_SHA" ]; then
+            echo "::warning::Le CD a déployé ${DEPLOYE}, mais main est déjà à ${GITHUB_SHA} : c'est ce dernier qui est scanné."
+          fi
+
+      # Recette simulée, comme au jour 2 : l'application tourne dans un conteneur sur le runner.
+      # Optimisation (Jour 4) : cache des couches Docker (type=gha), partagé avec cd.yml et security.yml.
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Construction de l'image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          load: true   # image chargée dans Docker pour deploy.sh, jamais poussée
+          tags: vincitasks:dast
+          build-args: APP_VERSION=dast
+          cache-from: type=gha
+
+      - name: Démarrage de l'application
+        run: bash scripts/deploy.sh recette vincitasks:dast
+
+      - name: Test de fumée
+        run: bash scripts/smoke-test.sh dast
+
+      # Une tâche existe : la liste /tasks n'est pas vide et ZAP analyse une vraie réponse.
+      - name: Création d'une tâche de test
+        run: >-
+          curl -fsS -X POST http://localhost:8000/tasks
+          -H "Content-Type: application/json"
+          -d '{"title": "Tâche de test DAST", "priority": "haute"}'
+
+      # -c : décisions FAIL / WARN / IGNORE de zap-rules.tsv ; -I : un WARN seul ne fait pas échouer.
+      # Une alerte classée FAIL rend le job rouge.
+      # Image épinglée par digest (ZAP 2.17.1), comme Semgrep au jour 3.
+      - name: Scan ZAP baseline
+        run: |
+          chmod a+w "$PWD"
+          docker run --rm --network host -v "$PWD:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c \
+            zap-baseline.py -t http://localhost:8000/tasks -c zap-rules.tsv \
+            -r zap-rapport.html -J zap-rapport.json -I
+
+      # Tableau des alertes dans le résumé du run : lisible sans télécharger l'artefact.
+      - name: Résumé des alertes
+        if: always()
+        run: |
+          [ -f zap-rapport.json ] || exit 0
+          {
+            echo "## DAST : alertes OWASP ZAP"
+            echo ""
+            echo "| Règle | Alerte | Risque (confiance) | Occurrences | Décision dans zap-rules.tsv |"
+            echo "|---|---|---|---|---|"
+            jq -r '.site[].alerts[] | [.pluginid, .alert, .riskdesc, .count] | @tsv' zap-rapport.json |
+              while IFS=$'\t' read -r id nom risque nb; do
+                decision=$(awk -F'\t' -v id="$id" '$1 == id { print $2 }' zap-rules.tsv)
+                echo "| ${id} | ${nom} | ${risque} | ${nb} | ${decision:-WARN (par défaut)} |"
+              done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Archivage du rapport ZAP
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zap-rapport
+          path: |
+            zap-rapport.html
+            zap-rapport.json
+          retention-days: 90   # preuve conservée 90 jours (règle R10)

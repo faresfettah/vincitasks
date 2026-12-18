@@ -3,6 +3,9 @@ name: Sécurité
 on:
   push:
     branches: [main]
+    # Optimisation (Jour 4) : une fusion de documentation seule ne relance pas les scans
+    # (la PR a déjà été analysée, gitleaks compris ; le scan du lundi repasse sur tout).
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
     branches: [main]
   # Chaque lundi à 6 h UTC : détecte les nouvelles CVE même sans changement de code.
@@ -13,11 +16,18 @@ on:
 # Moindre privilège : aucun droit par défaut, chaque job déclare ce dont il a besoin.
 permissions: {}
 
+# Optimisation (Jour 4) : sur une PR, un nouveau commit annule l'analyse du commit précédent,
+# devenue inutile. Sur main, chaque commit garde son analyse complète (preuve, règle R10).
+concurrency:
+  group: securite-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Les jobs n'ont pas de « needs » : ils tournent en parallèle.
 jobs:
   secrets:
     name: Secrets (gitleaks)
     runs-on: ubuntu-latest
+    timeout-minutes: 5   # Jour 4 : un job bloqué s'arrête au lieu d'occuper un runner 6 h (défaut GitHub)
     permissions:
       contents: read        # lire le code et l'historique
       pull-requests: read   # lister les commits de la PR à analyser
@@ -35,6 +45,7 @@ jobs:
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read           # lire le code
       security-events: write   # publier le SARIF dans Security › Code scanning
@@ -61,6 +72,7 @@ jobs:
   bandit:
     name: SAST Python (Bandit)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -77,6 +89,7 @@ jobs:
   sca:
     name: SCA (pip-audit et Trivy)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -105,6 +118,7 @@ jobs:
   image:
     name: Image (Trivy et SBOM)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
@@ -113,8 +127,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # Optimisation (Jour 4) : Buildx et cache des couches Docker dans le cache de GitHub Actions
+      # (type=gha, même cache que cd.yml). Seules les couches modifiées sont reconstruites.
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Construction de l'image
-        run: docker build --pull -t "$IMAGE" .
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          pull: true   # comme --pull : toujours la dernière image de base, avec ses correctifs
+          load: true   # image chargée dans Docker pour Trivy, jamais poussée
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Trivy (image)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -147,6 +171,7 @@ jobs:
   codeql:
     name: SAST (CodeQL)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       security-events: write   # publier les résultats dans Code scanning
