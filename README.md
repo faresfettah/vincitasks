@@ -1,4 +1,7 @@
 [![CI](https://github.com/faresfettah/vincitasks/actions/workflows/ci.yml/badge.svg)](https://github.com/faresfettah/vincitasks/actions/workflows/ci.yml)
+[![Sécurité](https://github.com/faresfettah/vincitasks/actions/workflows/security.yml/badge.svg)](https://github.com/faresfettah/vincitasks/actions/workflows/security.yml)
+[![CD](https://github.com/faresfettah/vincitasks/actions/workflows/cd.yml/badge.svg)](https://github.com/faresfettah/vincitasks/actions/workflows/cd.yml)
+[![DAST](https://github.com/faresfettah/vincitasks/actions/workflows/dast.yml/badge.svg)](https://github.com/faresfettah/vincitasks/actions/workflows/dast.yml)
 
 # VinciTasks
 
