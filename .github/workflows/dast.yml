@@ -22,11 +22,21 @@ jobs:
     permissions:
       contents: read   # lire le code et les règles ZAP
     steps:
+      # Pas de « ref: head_sha » : avec workflow_run, on ne récupère jamais un code désigné par
+      # l'événement (risque « pwn request » signalé par Semgrep). On teste main (github.sha).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # Après un CD : on teste exactement le commit qui vient d'être déployé.
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false   # le job ne pousse rien
+
+      # Normalement identiques ; sinon un autre push a eu lieu entre-temps et on le signale.
+      - name: Commit testé et commit déployé
+        if: github.event_name == 'workflow_run'
+        env:
+          DEPLOYE: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$DEPLOYE" != "$GITHUB_SHA" ]; then
+            echo "::warning::Le CD a déployé ${DEPLOYE}, mais main est déjà à ${GITHUB_SHA} : c'est ce dernier qui est scanné."
+          fi
 
       # Recette simulée, comme au jour 2 : l'application tourne dans un conteneur sur le runner.
       - name: Construction de l'image
